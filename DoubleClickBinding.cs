@@ -2,7 +2,6 @@ using System;
 using System.Runtime.InteropServices;
 using OpenTabletDriver.Plugin;
 using OpenTabletDriver.Plugin.Attributes;
-using OpenTabletDriver.Plugin.Platform.Pointer;
 using OpenTabletDriver.Plugin.Tablet;
 
 namespace DoubleClickBinding
@@ -10,20 +9,16 @@ namespace DoubleClickBinding
     /// <summary>
     /// Sends a true OS-level double-click when the bound pen button / tablet key is pressed.
     ///
-    /// On macOS the four events (down, up, down, up) are posted back-to-back through
+    /// macOS only. The four events (down, up, down, up) are posted back-to-back through
     /// CoreGraphics at the cursor's current position, with the click-state field set to 1 for
     /// the first click and 2 for the second. That is what makes apps (e.g. Finder) see a real
     /// double-click, and because there is no wait between the clicks, pen movement cannot
     /// sneak in between them and turn the click into a drag.
-    ///
-    /// On other platforms it falls back to sending the four button events back-to-back
-    /// through OpenTabletDriver's virtual mouse (those systems detect double-clicks by timing).
     /// </summary>
     [PluginName("Double Click")]
     public class DoubleClickBinding : IStateBinding
     {
-        [Resolved]
-        public IVirtualMouse Mouse { get; set; }
+        private static bool warnedUnsupported;
 
         public static string[] ValidButtons { get; } = { "Left", "Right", "Middle" };
 
@@ -32,25 +27,25 @@ namespace DoubleClickBinding
 
         public void Press(TabletReference tablet, IDeviceReport report)
         {
+            // Bindings run on the tablet's report thread: never let an exception escape.
             try
             {
-                if (OperatingSystem.IsMacOS())
+                if (!OperatingSystem.IsMacOS())
                 {
-                    MacNative.PostDoubleClick(Button);
+                    if (!warnedUnsupported)
+                    {
+                        warnedUnsupported = true;
+                        Log.Write("DoubleClickBinding", "This plugin only supports macOS.", LogLevel.Warning);
+                    }
                     return;
                 }
-            }
-            catch (Exception ex) when (ex is DllNotFoundException || ex is EntryPointNotFoundException)
-            {
-                Log.Write("DoubleClickBinding", $"CoreGraphics unavailable, using fallback: {ex.Message}", LogLevel.Warning);
+
+                MacNative.PostDoubleClick(Button);
             }
             catch (Exception ex)
             {
-                Log.Write("DoubleClickBinding", $"Failed to send double click: {ex.Message}", LogLevel.Error);
-                return;
+                Log.Write("DoubleClickBinding", $"Failed to send double click: {ex.GetType().Name}: {ex.Message}", LogLevel.Error);
             }
-
-            FallbackDoubleClick();
         }
 
         public void Release(TabletReference tablet, IDeviceReport report)
@@ -58,16 +53,7 @@ namespace DoubleClickBinding
             // Nothing to do: the whole double-click is sent on Press.
         }
 
-        private void FallbackDoubleClick()
-        {
-            if (Mouse == null || !Enum.TryParse(Button, out MouseButton button))
-                return;
-
-            Mouse.MouseDown(button);
-            Mouse.MouseUp(button);
-            Mouse.MouseDown(button);
-            Mouse.MouseUp(button);
-        }
+        public override string ToString() => $"Double Click: {Button}";
     }
 
     internal static class MacNative
